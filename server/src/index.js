@@ -21,13 +21,25 @@ const {
   getOpenTicketsMcpTools,
 } = require('./lib/ticketing.js');
 
-const runtimeEvents = structuredClone(SEED_EVENTS);
-const runtimeTickets = structuredClone(SEED_TICKETS);
-const runtimeJournals = [];
+const { DEFAULT_ORG_ID, resolveTenant } = require('./lib/tenantAuth.js');
+const { createTenantStore } = require('./lib/tenantStore.js');
+const {
+  createEventSchema,
+  mintTicketsSchema,
+  totpSchema,
+  verifyScanSchema,
+  transferSchema,
+} = require('./lib/schemas.js');
+
+// All runtime state lives in the tenant store; routes only see rows through scope(orgId).
+const store = createTenantStore({
+  events: structuredClone(SEED_EVENTS).reverse(),
+  tickets: structuredClone(SEED_TICKETS).reverse(),
+});
 
 // Seed initial GL journals for the pre-loaded tickets
-for (const t of runtimeTickets) {
-  runtimeJournals.push(
+for (const t of store.scope(DEFAULT_ORG_ID).listTickets().slice().reverse()) {
+  store.scope(t.orgId).insertJournal(
     generateBooksDoubleEntryJournal({
       orderId: `ORD-${t.id}`,
       eventId: t.eventId,
@@ -67,6 +79,27 @@ function sendJson(res, statusCode, payload) {
     'Access-Control-Allow-Headers': 'Content-Type,Authorization',
   });
   res.end(body);
+}
+
+class HttpError extends Error {
+  constructor(statusCode, message, details) {
+    super(message);
+    this.statusCode = statusCode;
+    this.details = details;
+  }
+}
+
+// Strict validation: unknown keys (including any attempt to name a tenant) are rejected.
+function parseBody(schema, body) {
+  const result = schema.safeParse(body);
+  if (!result.success) {
+    throw new HttpError(
+      400,
+      'Invalid request body',
+      result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message }))
+    );
+  }
+  return result.data;
 }
 
 function readJsonBody(req) {
@@ -119,6 +152,10 @@ async function handleRequest(req, res) {
     : parsedUrl.pathname;
 
   try {
+    const defaultScope = store.scope(DEFAULT_ORG_ID);
+    // Tenant-scoped routes resolve the tenant server-side from the verified session.
+    const scopeFor = () => store.scope(resolveTenant(req).orgId);
+
     if (pathname === '/api/books/v33' || pathname === '/books/v33' || pathname === '/api/accounting/books-v33' || pathname === '/api/agent/bot-dashboard') {
       const { evaluateVerticalBooksV33Suite } = require("./selfServeOnboarding.js");
       return sendJson(res, 200, evaluateVerticalBooksV33Suite({ verticalId: "open-tickets" }));
@@ -137,8 +174,8 @@ async function handleRequest(req, res) {
         mandatoryPlatformFeeCents: 0,
         ftc16CfrPart464Compliant: true,
         totpRotationSeconds: 30,
-        eventsCount: runtimeEvents.length,
-        activeTicketsCount: runtimeTickets.length,
+        eventsCount: defaultScope.listEvents().length,
+        activeTicketsCount: defaultScope.listTickets().length,
         timestampIso: new Date().toISOString(),
       });
     }
@@ -149,7 +186,7 @@ async function handleRequest(req, res) {
         200,
         generateWellKnownOpenTicketsManifest({
           hostUrl: 'https://open-tickets.vercel.app',
-          events: runtimeEvents,
+          events: defaultScope.listEvents(),
         })
       );
     }
@@ -167,7 +204,7 @@ async function handleRequest(req, res) {
         ok: true,
         tool: body.tool || 'open_tickets_search_events',
         result: {
-          events: runtimeEvents.length,
+          events: defaultScope.listEvents().length,
           mandatoryPlatformFeeCents: 0,
         },
       });
@@ -195,14 +232,16 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/api/events' && req.method === 'GET') {
+      const scope = scopeFor();
       return sendJson(res, 200, {
-        events: runtimeEvents,
+        events: scope.listEvents(),
         verticalIntegrations: VERTICAL_TICKETING_INTEGRATIONS,
       });
     }
 
     if (pathname === '/api/events' && req.method === 'POST') {
-      const body = await readJsonBody(req);
+      const scope = scopeFor();
+      const body = parseBody(createEventSchema, await readJsonBody(req));
       const title = String(body.title || 'Community Concert & Gathering').trim();
       const venueName = String(body.venueName || 'Community Amphitheatre').trim();
       const cityState = String(body.cityState || 'Austin, TX').trim();
@@ -261,7 +300,7 @@ async function handleRequest(req, res) {
 
       const createdEvent = {
         id: newEventId,
-        orgId: 'org-open-tickets-commons',
+        orgId: scope.orgId,
         slug: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
         title,
         subtitle: `${venueName} · $0.00 Open Tickets Fee · 100% Face-Value Cap`,
@@ -282,7 +321,7 @@ async function handleRequest(req, res) {
         sections,
       };
 
-      runtimeEvents.unshift(createdEvent);
+      scope.insertEvent(createdEvent);
 
       const sampleJournal = generateBooksDoubleEntryJournal({
         orderId: `ORD-PREVIEW-${newEventId}`,
@@ -320,16 +359,18 @@ async function handleRequest(req, res) {
 
     if (pathname === '/api/tickets' && req.method === 'GET') {
       const ts = Number(parsedUrl.searchParams.get('ts')) || Date.now();
+      const scope = scopeFor();
       return sendJson(res, 200, {
-        tickets: runtimeTickets.map((t) => hydrateTicketWithQr(t, ts)),
-        journals: runtimeJournals,
+        tickets: scope.listTickets().map((t) => hydrateTicketWithQr(t, ts)),
+        journals: scope.listJournals(),
       });
     }
 
     if (pathname === '/api/tickets/mint' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const event =
-        runtimeEvents.find((e) => e.id === body.eventId) || runtimeEvents[0];
+      const scope = scopeFor();
+      const body = parseBody(mintTicketsSchema, await readJsonBody(req));
+      const event = scope.getEvent(body.eventId);
+      if (!event) throw new HttpError(404, 'Event not found');
       const quantity = Math.max(1, Math.min(8, Number(body.quantity) || 1));
       const unitCents =
         body.faceValueCents !== undefined ? Number(body.faceValueCents) : event.faceValueCents;
@@ -361,7 +402,7 @@ async function handleRequest(req, res) {
           status: 'ACTIVE',
           issuedAtIso: new Date().toISOString(),
         };
-        runtimeTickets.unshift(newTicket);
+        scope.insertTicket(newTicket);
         minted.push(hydrateTicketWithQr(newTicket));
       }
 
@@ -375,7 +416,7 @@ async function handleRequest(req, res) {
         venueAbsorbsAch: Boolean(event.venueAbsorbsAch),
         commonsTipCents: Number(body.commonsTipCents) || 0,
       });
-      runtimeJournals.unshift(journal);
+      scope.insertJournal(journal);
 
       return sendJson(res, 201, {
         mintedTickets: minted,
@@ -384,17 +425,19 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/api/tickets/totp' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const ticket =
-        runtimeTickets.find((t) => t.id === body.ticketId) || runtimeTickets[0];
+      const scope = scopeFor();
+      const body = parseBody(totpSchema, await readJsonBody(req));
+      const ticket = scope.getTicket(body.ticketId);
+      if (!ticket) throw new HttpError(404, 'Ticket not found');
       const ts = Number(body.timestampMs) || Date.now();
       return sendJson(res, 200, hydrateTicketWithQr(ticket, ts));
     }
 
     if (pathname === '/api/tickets/verify-scan' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const ticket =
-        runtimeTickets.find((t) => t.id === body.ticketId) || runtimeTickets[0];
+      const scope = scopeFor();
+      const body = parseBody(verifyScanSchema, await readJsonBody(req));
+      const ticket = scope.getTicket(body.ticketId);
+      if (!ticket) throw new HttpError(404, 'Ticket not found');
       const currentQr = generateRotatingTotpQrPayload({
         ticketId: ticket.id,
         eventId: ticket.eventId,
@@ -420,9 +463,10 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/api/tickets/transfer' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const ticketIndex = runtimeTickets.findIndex((t) => t.id === body.ticketId);
-      const ticket = ticketIndex >= 0 ? runtimeTickets[ticketIndex] : runtimeTickets[0];
+      const scope = scopeFor();
+      const body = parseBody(transferSchema, await readJsonBody(req));
+      const ticket = scope.getTicket(body.ticketId);
+      if (!ticket) throw new HttpError(404, 'Ticket not found');
       const proposedCents =
         body.proposedTransferPriceCents !== undefined
           ? Number(body.proposedTransferPriceCents)
@@ -436,15 +480,13 @@ async function handleRequest(req, res) {
         recipientAchVerified: true,
       });
 
-      if (result.allowed && ticketIndex >= 0) {
-        runtimeTickets[ticketIndex] = result.reissuedTicket;
-      }
+      const current = result.allowed
+        ? scope.replaceTicket(ticket.id, result.reissuedTicket)
+        : ticket;
 
       return sendJson(res, 200, {
         ...result,
-        updatedTicket: hydrateTicketWithQr(
-          ticketIndex >= 0 ? runtimeTickets[ticketIndex] : ticket
-        ),
+        updatedTicket: hydrateTicketWithQr(current),
       });
     }
 
@@ -485,6 +527,9 @@ async function handleRequest(req, res) {
 
     return sendJson(res, 404, { error: 'Not found', path: pathname });
   } catch (err) {
+    if (err && err.statusCode && err.statusCode < 500) {
+      return sendJson(res, err.statusCode, { error: err.message, details: err.details });
+    }
     return sendJson(res, 500, { error: err.message || 'Internal Server Error' });
   }
 }

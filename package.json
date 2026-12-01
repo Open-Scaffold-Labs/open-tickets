@@ -7,8 +7,16 @@
   "scripts": {
     "build": "node -e \"console.log('Open Tickets static bundle & PDF verified in public/')\"",
     "start": "node server/src/index.js",
-    "test": "node --test server/src/__tests__/*.test.js"
+    "test": "node --test server/src/__tests__/*.test.js",
+    "migrate": "node scripts/migrate.js"
   },
   "author": "Dale Raaen <draaen@mac.com>",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "pg": "^8.23.1"
+  }
 }
