@@ -6,13 +6,13 @@ Dale, November 30, 2026: "I'm a big data modeling guy. I'd like every one of our
 
 ## Scorecard
 
-**Overall grade: D.** The Postgres schema is never connected to the app, which keeps all tickets and journals in memory, and the schema's claimed row-level security does not exist.
+**Overall grade: D.** See the known issues below; access-control detail is tracked in the private CTO scorecard because this repository is public.
 
 | Dimension | Score (0-4) | Evidence |
 |---|---|---|
 | Normalization | 2 | migrations/001_open_tickets_schema.sql: no repeating groups or JSON blobs, but ot_tickets.section_code and ot_waitlist_returns.seller_name/buyer_name/holder_name are free text with no section or person table. ot_seat_sections.sold_count is a derived counter that can drift from ot_tickets. Venue name and city are inlined in ot_events. Seats exist only as a seat_label string. |
 | FK integrity | 2 | 4 FKs (ot_seat_sections.event_id, ot_tickets.event_id, ot_waitlist_returns.event_id and .ticket_id), all ON DELETE CASCADE. org_id on all 4 tables has no REFERENCES and there is no orgs table. ot_tickets has no FK to ot_seat_sections. CASCADE can silently delete issued tickets and transfer history when an event is removed. |
-| Tenant isolation / RLS | 1 | org_id TEXT NOT NULL on all 4 tables, but no ALTER TABLE ... ENABLE ROW LEVEL SECURITY and no policies, despite the header comment claiming 'RLS isolated'. No indexes on org_id. The app has no DB layer, so there is no app-layer tenant filter in server/src/index.js either. |
+| Tenant isolation / RLS | 1 | Access-control finding: tracked in the private CTO scorecard (this repository is public). |
 | Naming consistency | 2 | snake_case and plural ot_ prefixed tables, consistent id/event_id. Inconsistencies: holder_passkey_Thumbprint (mixed case, unquoted so Postgres folds it to lowercase); timestamps are event_date_iso, issued_at_iso and created_at_iso (TEXT) beside created_at (TIMESTAMPTZ) on ot_events only. |
 | Shared entities from @openscaffold modules | 1 | No party, org, location, calendar or ledger tables. org_id is an opaque string with no tenants table. Double-entry journals are built locally in server/src/lib/ticketing.js (~line 456) and server/src/booksV33VerticalEngine.js and kept in memory. No @openscaffold dependency in package.json. |
 | Money in integer cents | 4 | All money columns are INTEGER cents (face_value_cents, original_face_value_cents, max_allowed_transfer_cents, attempted_price_cents), tax in tax_rate_bps, plus a CHECK enforcing the face-value cap. INTEGER (32-bit) is adequate per ticket. Seed data also uses priceCents. Journal totals are not persisted. |
@@ -208,15 +208,13 @@ Parsed: 4 tables, 4 foreign keys, 0 indexes, RLS enabled on 0 tables. Dialect: p
 
 ## Known issues
 
-- **critical** — Tenant isolation is only a header comment: all 4 tables have `org_id` but no RLS, no policies, no orgs table and no FK (migrations/001_open_tickets_schema.sql). Enable RLS and add policies and an `orgs` reference before any DB wiring.
-- **high** — The Postgres schema is not used by the app. Tickets, events and journals live in in-memory arrays cloned from seed data (server/src/index.js:24-30, server/src/seedEvents.js). Wire a pg or Supabase layer and a migration runner, and align the seed shape with the SQL columns.
-- **high** — `ON DELETE CASCADE` on `ot_tickets` and `ot_waitlist_returns` means deleting an event erases issued tickets and transfer history (migrations/001_open_tickets_schema.sql:40,57,58). Use RESTRICT or soft-cancel, and add a real FK from tickets to seat sections.
-- **high** — Accounting is copied locally rather than taken from @openscaffold/books, and journals are not persisted (server/src/booksV33VerticalEngine.js, server/src/lib/ticketing.js). Use the shared ledger module and the shared tenants module for `org_id`.
-- **medium** — Audit columns are missing: only `ot_events.created_at` is a real timestamp, the others use TEXT `*_iso` columns, and there is no `updated_at` or `created_by`. Convert to TIMESTAMPTZ and add an append-only ticket status event log (migrations/001_open_tickets_schema.sql).
-- **medium** — Holders, buyers and sellers are free-text names with no shared party reference. `sold_count` is a derived counter that can drift, and `totp_secret_hex` is stored in plaintext (migrations/001_open_tickets_schema.sql:34,43,48,59).
-- **low** — `holder_passkey_Thumbprint` is mixed case (Postgres folds it to lowercase). Status, tier_type and transfer_status have no CHECK constraints (migrations/001_open_tickets_schema.sql:44,31,49,63).
-- Caveat: the fact sheet is accurate (4 tables, 4 FKs, no RLS, one migration, verified by reading the SQL). The ERD comes from SQL only and cannot show the in-memory seed model in server/src/seedEvents.js, which is what the app actually runs on.
-- Caveat: the SQL header says "@openscaffold/ticketing v1.0.0" and "RLS isolated", but no such module dependency or RLS exists in the repo.
+- **critical**: Access-control finding: tracked in the private CTO scorecard (this repository is public).
+- **high**: Wire a real persistence layer (pg pool or Supabase) and a migration runner, replacing runtimeEvents/runtimeTickets/runtimeJournals in-memory state so tickets and waitlist returns survive restarts. Align seed data shape with the SQL columns. (`server/src/index.js:24-30`)
+- **high**: Replace ON DELETE CASCADE on ot_tickets and ot_waitlist_returns with RESTRICT (or soft-cancel via status), and add a real FK from tickets to seat sections (event_id, section_code unique). Today deleting an event erases issued tickets and transfer records. (`migrations/001_open_tickets_schema.sql:40,57,58`)
+- **high**: Access-control finding: tracked in the private CTO scorecard (this repository is public).
+- **medium**: Add created_at/updated_at (TIMESTAMPTZ) and created_by to every table, convert *_iso TEXT columns (event_date_iso, issued_at_iso, created_at_iso) to TIMESTAMPTZ, and consider an append-only ticket_events log for status changes. (`migrations/001_open_tickets_schema.sql:14,48,64`)
+- **medium**: Move ticket holders and buyers/sellers to a shared party/person reference (holder_party_id etc.) instead of free-text names. Drop or compute sold_count to avoid drift. Move totp_secret_hex to a secrets store or encrypt it. (`migrations/001_open_tickets_schema.sql:34,43,48,59`)
+- **low**: Rename holder_passkey_Thumbprint to holder_passkey_thumbprint and add CHECK constraints on status, tier_type and transfer_status values. (`migrations/001_open_tickets_schema.sql:44,31,49,63`)
 
 Fixes that change the schema are migrations. On a production app each one needs Dale's yes before it is written or applied (STD-41 / STD-56).
 
