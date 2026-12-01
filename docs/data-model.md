@@ -125,7 +125,7 @@ erDiagram
 
 Parsed: 4 tables, 4 foreign keys, 0 indexes, RLS enabled on 0 tables. Dialect: postgres. Parser counts are regex-based; the scorecard above is the verified read.
 
-| Table | Cols | Primary key | FKs (column -> table) | Tenant key | RLS | created_at / updated_at / created_by | Money columns |
+| Table | Cols | Primary key | FKs (column -> table) | Tenant key | RLS (static) | created_at / updated_at / created_by | Money columns |
 |---|---|---|---|---|---|---|---|
 | `ot_events` | 18 | id | — | org_id | — | y/—/— | — |
 | `ot_seat_sections` | 9 | id | event_id->ot_events | org_id | — | —/—/— | — |
