@@ -12,7 +12,7 @@ process.env.OPEN_TICKETS_JWT_SECRET = SECRET;
 const { handleRequest } = require('../index.js');
 const { createTenantStore, TenantScopeError } = require('../lib/tenantStore.js');
 const { verifyHs256Jwt } = require('../lib/tenantAuth.js');
-const { isConfirmed } = require('../../../scripts/migrate.js');
+const { isConfirmed, isCiEnvironment } = require('../../../scripts/migrate.js');
 
 function sign(payload, secret = SECRET) {
   const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -150,4 +150,30 @@ test('migration runner refuses to run without explicit confirmation', () => {
   });
   assert.equal(noUrl.status, 2);
   assert.match(noUrl.stderr, /MIGRATE_DATABASE_URL/);
+});
+
+test('migration runner refuses in any CI environment before touching a database client', () => {
+  assert.equal(isCiEnvironment({}), false);
+  for (const v of ['true', '1', 'false', '']) assert.equal(isCiEnvironment({ CI: v }), true);
+  const script = path.join(__dirname, '..', '..', '..', 'scripts', 'migrate.js');
+  const run = spawnSync(process.execPath, [script, '--yes-i-have-dales-approval'], {
+    env: { PATH: process.env.PATH, CI: 'true', MIGRATE_CONFIRM: 'yes', MIGRATE_DATABASE_URL: 'postgres://127.0.0.1:1/never' },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /CI environment/);
+});
+
+test('mcp POST: unknown keys (including tenant fields) are rejected with 400', async () => {
+  await withServer(async (call) => {
+    const t = token('org-a');
+    for (const extra of [{ foo: 1 }, { org_id: 'org-b' }, { orgId: 'org-b' }]) {
+      const r = await call('POST', '/api/mcp', t, { tool: 'open_tickets_search_events', ...extra });
+      assert.equal(r.status, 400);
+    }
+    assert.equal((await call('POST', '/api/mcp', t, { tool: 42 })).status, 400);
+    const ok = await call('POST', '/api/mcp', t, { tool: 'open_tickets_search_events' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.tool, 'open_tickets_search_events');
+  });
 });

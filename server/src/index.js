@@ -29,6 +29,7 @@ const {
   totpSchema,
   verifyScanSchema,
   transferSchema,
+  mcpCallSchema,
 } = require('./lib/schemas.js');
 
 // All runtime state lives in the tenant store; routes only see rows through scope(orgId).
@@ -199,7 +200,7 @@ async function handleRequest(req, res) {
           tools: getOpenTicketsMcpTools(),
         });
       }
-      const body = await readJsonBody(req);
+      const body = parseBody(mcpCallSchema, await readJsonBody(req));
       return sendJson(res, 200, {
         ok: true,
         tool: body.tool || 'open_tickets_search_events',

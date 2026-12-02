@@ -80,8 +80,15 @@ const transferSchema = z
   })
   .strict();
 
+const mcpCallSchema = z
+  .object({
+    tool: z.string().regex(/^[a-z][a-z0-9_]{0,127}$/).optional(),
+  })
+  .strict();
+
 module.exports = {
   createEventSchema,
+  mcpCallSchema,
   mintTicketsSchema,
   totpSchema,
   verifyScanSchema,

@@ -11,7 +11,16 @@ function isConfirmed(argv, env) {
   return argv.includes('--yes-i-have-dales-approval') || env.MIGRATE_CONFIRM === 'yes';
 }
 
+// Refuses whenever CI is set to any value; refused outright, before a database client is constructed or connected.
+function isCiEnvironment(env) {
+  return env.CI !== undefined;
+}
+
 async function main(argv, env) {
+  if (isCiEnvironment(env)) {
+    console.error('Refusing to run: migrations are never applied from a CI environment.');
+    return 2;
+  }
   if (!isConfirmed(argv, env)) {
     console.error(
       'Refusing to run: pass --yes-i-have-dales-approval (or set MIGRATE_CONFIRM=yes) to apply migrations.'
@@ -52,4 +61,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { isConfirmed, main };
+module.exports = { isConfirmed, isCiEnvironment, main };
