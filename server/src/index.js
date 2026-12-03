@@ -3,6 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const mcpGuard = require('./lib/mcpManifestGuard.js');
 const { SEED_EVENTS, SEED_TICKETS } = require('./seedEvents.js');
 const {
   PAYMENT_RAIL_MODES,
@@ -100,7 +101,82 @@ function readJsonBody(req) {
   });
 }
 
+function sendMcpJson(res, statusCode, payload, headers = {}) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+    ...headers,
+  });
+  res.end(JSON.stringify(payload, null, 2));
+}
+
+// Order: origin check, OPTIONS preflight, bearer auth, method/body.
+async function handleMcpRequest(req, res) {
+  const origin = mcpGuard.checkOrigin(req);
+  if (!origin.ok) return sendMcpJson(res, 403, { error: 'Forbidden' });
+  const cors = mcpGuard.corsHeaders(origin.origin);
+
+  if (req.method === 'OPTIONS') {
+    if (!origin.origin) return sendMcpJson(res, 403, { error: 'Forbidden' });
+    res.writeHead(204, { ...cors, 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
+  if (!mcpGuard.isAuthorized(req)) {
+    return sendMcpJson(res, 401, { error: 'Unauthorized' }, { ...cors, 'WWW-Authenticate': 'Bearer' });
+  }
+
+  if (req.method === 'GET') {
+    return sendMcpJson(
+      res,
+      200,
+      { protocol: 'mcp/1.0', server: 'open-tickets-mcp', tools: getOpenTicketsMcpTools() },
+      cors
+    );
+  }
+  if (req.method === 'POST') {
+    let raw;
+    try {
+      raw = await readJsonBody(req);
+    } catch {
+      return sendMcpJson(res, 400, { error: 'Invalid request body' }, cors);
+    }
+    const parsed = mcpGuard.mcpPostBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return sendMcpJson(res, 400, { error: 'Invalid request body' }, cors);
+    }
+    return sendMcpJson(
+      res,
+      200,
+      {
+        ok: true,
+        tool: parsed.data.tool || 'open_tickets_search_events',
+        result: { events: runtimeEvents.length, mandatoryPlatformFeeCents: 0 },
+      },
+      cors
+    );
+  }
+  return sendMcpJson(res, 405, { error: 'Method not allowed' }, { ...cors, Allow: 'GET,POST,OPTIONS' });
+}
+
 async function handleRequest(req, res) {
+  const parsedUrl = new URL(req.url || '/', 'http://localhost');
+  const rewrittenPath = parsedUrl.searchParams.get('__path');
+  const pathname = rewrittenPath
+    ? rewrittenPath.startsWith('/')
+      ? rewrittenPath
+      : `/${rewrittenPath}`
+    : parsedUrl.pathname;
+
+  if (pathname === '/api/mcp') {
+    try {
+      return await handleMcpRequest(req, res);
+    } catch (err) {
+      return sendMcpJson(res, 500, { error: 'Internal Server Error' });
+    }
+  }
+
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
@@ -109,14 +185,6 @@ async function handleRequest(req, res) {
     });
     return res.end();
   }
-
-  const parsedUrl = new URL(req.url || '/', 'http://localhost');
-  const rewrittenPath = parsedUrl.searchParams.get('__path');
-  const pathname = rewrittenPath
-    ? rewrittenPath.startsWith('/')
-      ? rewrittenPath
-      : `/${rewrittenPath}`
-    : parsedUrl.pathname;
 
   try {
     if (pathname === '/api/books/v33' || pathname === '/books/v33' || pathname === '/api/accounting/books-v33' || pathname === '/api/agent/bot-dashboard') {
@@ -152,25 +220,6 @@ async function handleRequest(req, res) {
           events: runtimeEvents,
         })
       );
-    }
-
-    if (pathname === '/api/mcp') {
-      if (req.method === 'GET') {
-        return sendJson(res, 200, {
-          protocol: 'mcp/1.0',
-          server: 'open-tickets-mcp',
-          tools: getOpenTicketsMcpTools(),
-        });
-      }
-      const body = await readJsonBody(req);
-      return sendJson(res, 200, {
-        ok: true,
-        tool: body.tool || 'open_tickets_search_events',
-        result: {
-          events: runtimeEvents.length,
-          mandatoryPlatformFeeCents: 0,
-        },
-      });
     }
 
     if (pathname === '/api/blueprint') {
