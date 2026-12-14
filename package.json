@@ -10,5 +10,8 @@
     "test": "node --test server/src/__tests__/*.test.js"
   },
   "author": "Dale Raaen <draaen@mac.com>",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "zod": "^3.25.76"
+  }
 }
