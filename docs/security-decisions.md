@@ -1,5 +1,7 @@
 # Security decisions
 
+Dated log, newest first.
+
 ### MCP-MANIFEST-01: authenticate and restrict CORS on /api/mcp (2026-12-03)
 
 **Confirmed issue.** `GET /api/mcp` returned the MCP tool list with no authentication, and `POST /api/mcp` returned a canned `{ ok: true, tool, result: { events, mandatoryPlatformFeeCents: 0 } }` body, also with no authentication. Both responses carried `Access-Control-Allow-Origin: *` (from `sendJson` and the global OPTIONS handler). Production (`https://open-tickets.vercel.app/api/mcp`) answered GET with 200 and ACAO `*`, with no deploy-level protection (no Vercel SSO wall) in front of it.
@@ -18,3 +20,9 @@
 **Tests.** `server/src/__tests__/mcp-manifest-auth.test.js` is an attack harness covering missing/bad/wrong-scheme tokens, unset/short token, cookie and query-string tokens, foreign and allowed origins, preflight, POST validation, and that ACAO is never `*` on the MCP route.
 
 **Approval.** Approved-by Dale (t634s2738); CEO ruling Dec 3. PR only, do not merge: `main` auto-deploys to the Vercel project at https://open-tickets.vercel.app.
+
+## 2026-11-30 — Approval-link merge-guard CI (inlined, read-only)
+
+- **Change:** replace the `openscaffold-core` reusable-workflow caller with a self-contained approval-link merge-guard workflow. The checker logic is inlined from `openscaffold-core` `.github/workflows/approval-link-merge-guard.yml` at `b8ca397b810f302b46c94c2e3596473afc2a409c` (squash-merge of #45), with `auto_deploys` set to true because `open-tickets` `main` auto-deploys to production. This PR is CI and docs only. It does not merge, does not deploy, does not change branch protection, and does not add secrets or write permissions.
+- **Why:** production auto-deploys from `main` should fail do-not-merge PRs outright and require a checkable `Approved-by` line before a PR looks mergeable. This repository is public, so GitHub will not let it call the private reusable workflow in `openscaffold-core`; the copy is inlined for that reason. The Approved-by and do-not-merge rules are unchanged from core.
+- **Scope:** the workflow requests only `contents: read` and `pull-requests: read` and uses the default `github.token`. The check never itself approves a change. The types include `edited`, `labeled`, and `unlabeled` so an edited body or label change re-runs the check. The check is not marked required in branch protection.
